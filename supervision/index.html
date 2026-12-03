@@ -1,0 +1,769 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Supervision d'une fraiseuse : maintenance prédictive par Random Forest et logique floue (jeu AI4I 2020).">
+<title>Supervision Fraiseuse AI4I</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+[hidden]{display:none!important}
+body{margin:0}
+img{max-width:100%}
+
+/* Layout : IHM d'atelier. Bandeau machine + tour Andon, barre de commande avec frise de l'enregistrement, puis panneaux. */
+:root{
+  --bg:#E9EDF1; --panel:#FFFFFF; --panel2:#F3F6F8; --line:#D3DAE1; --fg:#16202B; --muted:#5A6774;
+  --accent:#1C5DA6; --accent-soft:rgba(28,93,166,.14); --accent-mid:rgba(28,93,166,.38);
+  --ok:#2C8650; --warn:#B97E00; --crit:#C3352B; --lamp-off:#BCC5CE; --tower:#2A333D;
+  --ok-bg:#E3F2E8; --warn-bg:#FBF0D6; --crit-bg:#FBE3E0;
+  --f-display:"IBM Plex Sans Condensed","Arial Narrow",Arial,sans-serif;
+  --f-body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-data:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --r:6px;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0F141A; --panel:#161D25; --panel2:#1C252F; --line:#2B3642; --fg:#E2E8EE; --muted:#93A1AF;
+  --accent:#5E9CE4; --accent-soft:rgba(94,156,228,.18); --accent-mid:rgba(94,156,228,.42);
+  --ok:#3DB874; --warn:#E3AA2F; --crit:#EE6157; --lamp-off:#3A4652; --tower:#0B0F13;
+  --ok-bg:#16301F; --warn-bg:#332811; --crit-bg:#3A1A18; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0F141A; --panel:#161D25; --panel2:#1C252F; --line:#2B3642; --fg:#E2E8EE; --muted:#93A1AF;
+  --accent:#5E9CE4; --accent-soft:rgba(94,156,228,.18); --accent-mid:rgba(94,156,228,.42);
+  --ok:#3DB874; --warn:#E3AA2F; --crit:#EE6157; --lamp-off:#3A4652; --tower:#0B0F13;
+  --ok-bg:#16301F; --warn-bg:#332811; --crit-bg:#3A1A18; color-scheme:dark}
+
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:var(--f-body);font-size:14px;line-height:1.45}
+.wrap{max-width:1280px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:16px 32px;display:flex;flex-direction:column;gap:14px}
+.view{display:flex;flex-direction:column;gap:14px}
+h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance}
+.lbl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.num{font-family:var(--f-data);font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,a:focus-visible,.strip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg text{font-family:var(--f-data)}
+
+/* bandeau */
+.head{display:grid;grid-template-columns:auto 1fr auto;gap:16px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
+.tower{display:flex;flex-direction:column;align-items:center}
+.tower .stack{display:flex;flex-direction:column;gap:3px;padding:4px;background:var(--tower);border-radius:4px 4px 2px 2px}
+.tower .pole{width:6px;height:8px;background:var(--tower)}
+.lamp{width:30px;height:13px;border-radius:2px;background:var(--lamp-off);transition:background .2s,box-shadow .2s}
+.lamp.on.r{background:var(--crit);box-shadow:0 0 14px var(--crit)}
+.lamp.on.a{background:var(--warn);box-shadow:0 0 14px var(--warn)}
+.lamp.on.g{background:var(--ok);box-shadow:0 0 12px var(--ok)}
+.lamp.on.r.blink{animation:blink .8s steps(2,start) infinite}
+@keyframes blink{to{background:var(--lamp-off);box-shadow:none}}
+.title h1{font-size:22px;font-weight:700;letter-spacing:.01em}
+.title p{margin:2px 0 0;color:var(--muted);font-size:13px}
+.tabs{display:flex;gap:4px;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r);padding:3px}
+.tabs a{padding:6px 12px;border-radius:4px;text-decoration:none;color:var(--muted);font-weight:600;font-size:13px;white-space:nowrap}
+.tabs a[aria-current="page"]{background:var(--panel);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+
+/* barre de commande */
+.ctrl{display:flex;flex-direction:column;gap:10px}
+.ctrl .row1{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:4px;padding:7px 12px;font-weight:600;font-size:13px}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.seg button{border:0;background:var(--panel);padding:7px 10px;font-size:13px;font-family:var(--f-data)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.counter{margin-left:auto;font-size:12px;color:var(--muted)}
+.strip-wrap{display:flex;flex-direction:column;gap:4px}
+.strip{position:relative;height:22px;cursor:pointer;border-radius:3px;overflow:hidden;background:var(--panel2);border:1px solid var(--line)}
+.strip svg{display:block;width:100%;height:100%}
+.strip .cursor{position:absolute;top:-2px;bottom:-2px;width:3px;margin-left:-1px;background:var(--fg);box-shadow:0 0 0 1px var(--panel);pointer-events:none}
+.strip .played{position:absolute;top:0;bottom:0;right:0;background:var(--bg);opacity:.55;pointer-events:none}
+.strip-legend{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted);flex-wrap:wrap}
+.keys kbd{font-family:var(--f-data);font-size:10px;border:1px solid var(--line);border-bottom-width:2px;border-radius:3px;padding:0 4px;background:var(--panel2);color:var(--fg)}
+
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;min-width:0}
+.panel h2{font-size:15px;font-weight:600;margin-bottom:10px;display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}
+.panel h2 small{font-family:var(--f-body);font-weight:400;color:var(--muted);font-size:12px}
+
+.grid-top{display:grid;grid-template-columns:1.1fr 1fr 1.25fr;gap:14px}
+.grid-mid{display:grid;grid-template-columns:2fr 1fr;gap:14px}
+.grid-bot{display:grid;grid-template-columns:1.4fr 1fr;gap:14px}
+@media (max-width:980px){.grid-top{grid-template-columns:1fr 1fr}.grid-top .state{grid-column:1/-1}.grid-mid,.grid-bot{grid-template-columns:1fr}}
+@media (max-width:620px){.grid-top{grid-template-columns:1fr}.head{grid-template-columns:auto 1fr}.head .tabs{grid-column:1/-1;justify-self:start}.counter{margin-left:0}}
+
+/* état courant */
+.state{display:flex;flex-direction:column;gap:9px;border-left:4px solid var(--ok)}
+.state.st-urgente{border-left-color:var(--crit)}
+.state.st-moyenne{border-left-color:var(--warn)}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-weight:700;font-size:12px;letter-spacing:.06em;text-transform:uppercase;font-family:var(--f-display);white-space:nowrap}
+.pill::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.pill.faible{background:var(--ok-bg);color:var(--ok)}
+.pill.moyenne{background:var(--warn-bg);color:var(--warn)}
+.pill.urgente{background:var(--crit-bg);color:var(--crit)}
+.state .big{font-family:var(--f-display);font-size:20px;font-weight:600}
+.state .cause{color:var(--muted);font-size:13px}
+.diag{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:8px 10px;font-size:13px;display:flex;flex-direction:column;gap:3px}
+.diag b{font-weight:600}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:13px;margin:0}
+.kv dt{color:var(--muted)}.kv dd{margin:0;font-family:var(--f-data)}
+
+/* jauges */
+.gauges{display:flex;flex-direction:column;gap:14px}
+.gauge-svg{width:100%;max-width:260px;display:block;margin:0 auto}
+.pbar{position:relative;height:12px;background:var(--panel2);border:1px solid var(--line);border-radius:3px}
+.pbar .fill{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:2px;transition:width .2s}
+.pbar .thr{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--fg)}
+.pscale{position:relative;height:16px;font-size:11px;color:var(--muted);font-family:var(--f-data);margin-top:3px}
+.pscale span{position:absolute;top:0}
+
+/* mesures */
+.meas{display:grid;grid-template-columns:1fr 1fr;gap:12px 14px}
+@media (max-width:420px){.meas{grid-template-columns:1fr}}
+.m .row{display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+.m .v{font-family:var(--f-data);font-size:16px;font-weight:600;white-space:nowrap}
+.m .u{font-size:11px;color:var(--muted);margin-left:2px;font-weight:400}
+.track{position:relative;height:6px;background:var(--panel2);border:1px solid var(--line);border-radius:3px;margin-top:4px;overflow:hidden}
+.zone{position:absolute;top:0;bottom:0;opacity:.4}
+.zone.w{background:var(--warn)}.zone.c{background:var(--crit)}
+.mk{position:absolute;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:var(--fg);border-radius:1px;transition:left .2s}
+.m.alarm .v{color:var(--crit)}
+.m .hint{font-size:11px;color:var(--muted)}
+
+/* graphiques SVG */
+.chart-wrap{position:relative}
+.chart-svg{display:block;width:100%;overflow:visible}
+.ax{font-size:11px;fill:var(--muted)}
+.tip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:6px 8px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.18);white-space:nowrap;z-index:2}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);margin-top:8px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:12px;height:10px;border-radius:2px;display:inline-block}
+.sw.line{height:2px;background:var(--accent)}
+
+/* bilan, comparaison, journal */
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:8px 10px}
+.stat b{display:block;font-family:var(--f-data);font-size:20px;font-weight:600}
+.stat span{font-size:12px;color:var(--muted)}
+.stat.ok b{color:var(--ok)}.stat.crit b{color:var(--crit)}
+.cmp{width:100%;border-collapse:collapse;font-size:13px}
+.cmp th,.cmp td{padding:7px 6px;border-bottom:1px solid var(--line);text-align:right}
+.cmp th:first-child,.cmp td:first-child{text-align:left}
+.cmp th{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.cmp td{font-family:var(--f-data)}
+.cmp td:first-child{font-family:var(--f-body)}
+.note{font-size:12px;color:var(--muted);margin:8px 0 0}
+.journal{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:420px;overflow:auto}
+.journal li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:3px 10px;align-items:start;border:1px solid var(--line);border-left:4px solid var(--crit);border-radius:4px;padding:8px 10px;background:var(--panel)}
+.journal li.miss{border-left-color:var(--warn)}
+.journal li.ack{opacity:.55}
+.journal .t{font-family:var(--f-data);font-size:12px;color:var(--muted);padding-top:1px}
+.journal .c{font-size:13px;font-weight:600}
+.journal .d,.journal .out{grid-column:2/3;font-size:12px;color:var(--muted)}
+.journal .out b,.journal .d b{color:var(--fg);font-weight:600}
+.journal button{grid-row:1/4;grid-column:3;border:1px solid var(--line);background:var(--panel2);border-radius:4px;padding:4px 8px;font-size:12px;align-self:center}
+.empty{color:var(--muted);font-size:13px;padding:10px 0}
+
+/* simulateur */
+.sim,.sim2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:14px}
+@media (max-width:900px){.sim,.sim2{grid-template-columns:1fr}}
+.slider{display:flex;flex-direction:column;gap:4px;padding:10px 0;border-bottom:1px solid var(--line)}
+.slider .row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+.slider label{font-weight:600}
+.slider input{width:100%;accent-color:var(--accent)}
+.mus{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;color:var(--muted)}
+.mu{display:inline-flex;align-items:center;gap:5px}
+.mu i{display:inline-block;width:42px;height:6px;background:var(--panel2);border:1px solid var(--line);border-radius:2px;position:relative;overflow:hidden}
+.mu i::after{content:"";position:absolute;left:0;top:0;bottom:0;width:var(--w,0%);background:var(--accent)}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.presets .btn{font-weight:500;font-size:12px;padding:5px 9px}
+.rules{width:100%;border-collapse:collapse;font-size:13px}
+.rules th{text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;padding:6px;border-bottom:1px solid var(--line)}
+.rules td{padding:6px;border-bottom:1px solid var(--line);vertical-align:middle}
+.rules tr.off td{color:var(--muted)}
+.rules tr.dom td{background:var(--accent-soft)}
+.rules .deg{display:flex;align-items:center;gap:6px;font-family:var(--f-data);font-size:12px;min-width:96px}
+.rules .deg i{flex:1;height:6px;background:var(--panel2);border:1px solid var(--line);border-radius:2px;position:relative;overflow:hidden;min-width:40px}
+.rules .deg i::after{content:"";position:absolute;left:0;top:0;bottom:0;width:var(--w,0%);background:var(--accent)}
+.tscroll{overflow-x:auto}
+.result{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.result .score{font-family:var(--f-data);font-size:30px;font-weight:600}
+.steps{margin:10px 0 0;padding-left:18px;color:var(--muted);font-size:13px;display:flex;flex-direction:column;gap:3px}
+.steps b{color:var(--fg)}
+.surf-wrap,.out-wrap{position:relative;cursor:crosshair}
+.out-wrap{cursor:default}
+.foot{color:var(--muted);font-size:12px;max-width:80ch}
+.loading{padding:40px 0;text-align:center;color:var(--muted)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div class="tower" aria-hidden="true">
+      <div class="stack"><div class="lamp r" id="lampR"></div><div class="lamp a" id="lampA"></div><div class="lamp g" id="lampG"></div></div>
+      <div class="pole"></div>
+    </div>
+    <div class="title">
+      <h1>Supervision fraiseuse AI4I</h1>
+      <p>Random Forest + système flou de Mamdani · priorité de maintenance en temps réel</p>
+    </div>
+    <nav class="tabs" aria-label="Vues">
+      <a href="#direct" id="tabLive">Supervision en direct</a>
+      <a href="#simulateur" id="tabSim">Simulateur flou</a>
+    </nav>
+  </header>
+
+  <div class="loading" id="loading">Chargement et analyse des 2 000 mesures…</div>
+
+  <!-- VUE DIRECT -->
+  <section id="viewLive" class="view" hidden>
+    <div class="panel ctrl">
+      <div class="row1">
+        <button class="btn primary" id="btnPlay" type="button">Pause</button>
+        <button class="btn" id="btnStep" type="button">Mesure suivante</button>
+        <button class="btn" id="btnNext" type="button">Prochaine alerte urgente</button>
+        <span class="seg" role="group" aria-label="Vitesse de relecture">
+          <button type="button" data-speed="2" aria-pressed="false">2/s</button>
+          <button type="button" data-speed="6" aria-pressed="true">6/s</button>
+          <button type="button" data-speed="25" aria-pressed="false">25/s</button>
+        </span>
+        <button class="btn" id="btnSound" type="button" aria-pressed="false">Alarme sonore : non</button>
+        <button class="btn" id="btnReset" type="button">Recommencer</button>
+        <span class="counter num" id="progTxt">mesure 0 / 2 000</span>
+      </div>
+      <div class="strip-wrap">
+        <div class="strip" id="strip" role="slider" tabindex="0" aria-label="Position dans l'enregistrement" aria-valuemin="1" aria-valuemax="2000" aria-valuenow="1">
+          <svg id="stripSvg" preserveAspectRatio="none"></svg>
+          <div class="played" id="stripRest"></div>
+          <div class="cursor" id="stripCur"></div>
+        </div>
+        <div class="strip-legend"><span>Frise des 2 000 mesures (couleur = priorité floue, trait foncé = panne réelle). Cliquez pour vous déplacer.</span><span class="keys"><kbd>Espace</kbd> pause · <kbd>→</kbd> suivante · <kbd>A</kbd> alerte · <kbd>S</kbd> simulateur</span></div>
+      </div>
+    </div>
+
+    <div class="grid-top">
+      <div class="panel state" id="statePanel">
+        <div class="lbl">Décision pour l'opérateur</div>
+        <div><span class="pill faible" id="statePill">Faible</span></div>
+        <div class="big" id="stateAction">Production normale</div>
+        <div class="cause" id="stateCause">Règle dominante : —</div>
+        <div class="diag" id="diag"></div>
+        <dl class="kv">
+          <dt>Mesure</dt><dd id="kvUdi">—</dd>
+          <dt>Produit</dt><dd id="kvType">—</dd>
+          <dt>Échauffement</dt><dd id="kvEch">—</dd>
+        </dl>
+        <button class="btn" id="btnToSim" type="button">Analyser cette mesure dans le simulateur</button>
+      </div>
+
+      <div class="panel gauges">
+        <div>
+          <h2>Priorité floue <small>0 à 10, centre de gravité</small></h2>
+          <svg class="gauge-svg" id="gauge" viewBox="0 0 240 136" role="img" aria-label="Jauge de priorité"></svg>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><span class="lbl">Probabilité de panne (Random Forest)</span><span class="num" id="probaTxt" style="font-size:16px;font-weight:600">—</span></div>
+          <div class="pbar" style="margin-top:6px"><div class="fill" id="probaFill"></div><div class="thr" style="left:30%" title="Seuil de décision 0,3"></div></div>
+          <div class="pscale"><span style="left:0">0</span><span style="left:30%;transform:translateX(-50%)">seuil 0,3</span><span style="right:0">1</span></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Mesures du procédé <small>zones de panne du jeu AI4I</small></h2>
+        <div class="meas" id="meas"></div>
+      </div>
+    </div>
+
+    <div class="grid-mid">
+      <div class="panel">
+        <h2>Tendance <small>120 dernières mesures</small></h2>
+        <div class="chart-wrap" id="trendWrap">
+          <svg id="trend" class="chart-svg" role="img" aria-label="Probabilité de panne et priorité des dernières mesures" height="230"></svg>
+          <div class="tip" id="tip" hidden></div>
+        </div>
+        <div class="legend">
+          <span><i class="sw line"></i>Probabilité de panne</span>
+          <span><i class="sw" style="background:var(--ok)"></i>Priorité faible</span>
+          <span><i class="sw" style="background:var(--warn)"></i>Moyenne</span>
+          <span><i class="sw" style="background:var(--crit)"></i>Urgente</span>
+          <span>▲ Panne réelle</span>
+          <span>- - Seuil 0,3</span>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Bilan depuis le début <small id="bilanN">0 mesure</small></h2>
+        <div class="stats">
+          <div class="stat"><b id="sPannes">0</b><span>pannes réelles</span></div>
+          <div class="stat ok"><b id="sUrg">0</b><span>classées urgentes</span></div>
+          <div class="stat"><b id="sMoy">0</b><span>classées moyennes</span></div>
+          <div class="stat crit"><b id="sMiss">0</b><span>classées faibles (ratées)</span></div>
+          <div class="stat"><b id="sFA">0</b><span>urgences sans panne</span></div>
+          <div class="stat"><b id="sInsp">0</b><span>inspections planifiées</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-bot">
+      <div class="panel">
+        <h2>Journal des alertes <small>constat terrain affiché après l'intervention</small></h2>
+        <ul class="journal" id="journal"></ul>
+      </div>
+      <div class="panel">
+        <h2>Flou ou seuil fixe ? <small>sur les mesures déjà lues</small></h2>
+        <div class="tscroll">
+          <table class="cmp">
+            <thead><tr><th>Stratégie</th><th>Pannes vues</th><th>Ratées</th><th>Alertes sans panne</th></tr></thead>
+            <tbody id="cmpBody"></tbody>
+          </table>
+        </div>
+        <p class="note">Le seuil fixe alerte dès que la probabilité dépasse 0,3. Le flou ajoute l'usure et l'échauffement : il rattrape des pannes d'usure que le modèle seul ne voit pas, au prix d'alertes préventives sur des outils en fin de vie.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- VUE SIMULATEUR -->
+  <section id="viewSim" class="view" hidden>
+    <div class="sim">
+      <div class="panel">
+        <h2>Entrées <small>fuzzification</small></h2>
+        <div class="slider">
+          <div class="row"><label for="inP">Probabilité de panne</label><span class="num" id="outP">0,30</span></div>
+          <input type="range" id="inP" min="0" max="1" step="0.01" value="0.3">
+          <div class="mus" id="muP"></div>
+        </div>
+        <div class="slider">
+          <div class="row"><label for="inU">Usure de l'outil</label><span class="num" id="outU">150 min</span></div>
+          <input type="range" id="inU" min="0" max="260" step="1" value="150">
+          <div class="mus" id="muU"></div>
+        </div>
+        <div class="slider" style="border-bottom:0">
+          <div class="row"><label for="inE">Écart procédé − air</label><span class="num" id="outE">9,5 K</span></div>
+          <input type="range" id="inE" min="7" max="12.5" step="0.1" value="9.5">
+          <div class="mus" id="muE"></div>
+        </div>
+        <div class="lbl" style="margin-top:6px">Situations types du notebook</div>
+        <div class="presets">
+          <button class="btn" type="button" data-p="0.02,30,10.5">Machine saine</button>
+          <button class="btn" type="button" data-p="0.30,150,9.5">Doute, outil à mi-vie</button>
+          <button class="btn" type="button" data-p="0.05,220,8.3">Outil usé et chaud</button>
+          <button class="btn" type="button" data-p="0.85,60,10.0">Panne quasi sûre</button>
+        </div>
+        <ol class="steps">
+          <li><b>Fuzzification</b> : degré de chaque terme (barres ci-dessus).</li>
+          <li><b>Inférence</b> : degré d'une règle = minimum de ses conditions (ET).</li>
+          <li><b>Agrégation</b> : maximum des sorties coupées.</li>
+          <li><b>Défuzzification</b> : centre de gravité de la surface.</li>
+        </ol>
+      </div>
+      <div class="panel">
+        <h2>Sortie <small>agrégation et centre de gravité</small></h2>
+        <div class="result"><span class="score" id="simScore">—</span><span class="pill faible" id="simPill">Faible</span><span id="simCause" style="color:var(--muted);font-size:13px"></span></div>
+        <div class="out-wrap" id="outWrap"><svg id="outSvg" class="chart-svg" height="210" role="img" aria-label="Fonctions d'appartenance de sortie et surface agrégée"></svg></div>
+        <div class="legend">
+          <span><i class="sw" style="background:var(--ok)"></i>faible</span>
+          <span><i class="sw" style="background:var(--warn)"></i>moyenne</span>
+          <span><i class="sw" style="background:var(--crit)"></i>urgente</span>
+          <span><i class="sw" style="background:var(--accent-mid)"></i>surface agrégée</span>
+          <span>| G : centre de gravité</span>
+        </div>
+      </div>
+    </div>
+    <div class="sim2">
+      <div class="panel">
+        <h2>Base de règles <small>activation pour les entrées choisies</small></h2>
+        <div class="tscroll">
+          <table class="rules"><thead><tr><th>Règle</th><th>SI</th><th>ALORS</th><th>Activation</th></tr></thead><tbody id="ruleBody"></tbody></table>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Surface de décision <small>priorité selon probabilité et usure, à l'échauffement choisi</small></h2>
+        <div class="surf-wrap" id="surfWrap">
+          <svg id="surfSvg" class="chart-svg" height="300" role="img" aria-label="Surface de décision du système flou"></svg>
+          <div class="tip" id="surfTip" hidden></div>
+        </div>
+        <div class="legend">
+          <span><i class="sw" style="background:var(--ok)"></i>faible (&lt; 3,5)</span>
+          <span><i class="sw" style="background:var(--warn)"></i>moyenne</span>
+          <span><i class="sw" style="background:var(--crit)"></i>urgente (&gt; 6,5)</span>
+          <span>○ point choisi, cliquez la carte pour le déplacer</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <p class="foot">Relecture des 2 000 mesures du jeu de test AI4I 2020, dans l'ordre du jeu de données. Probabilités du Random Forest (300 arbres, pondération des classes) calculées avec le notebook du projet ; priorité calculée par le système flou (3 entrées, 10 règles, Mamdani, centre de gravité), identique à scikit-fuzzy. Projet 5, module Techniques avancées pour systèmes intelligents, ENISo 2026/2027 : Ahmed Daouahi et Mohamed Bennour.</p>
+</div>
+
+<script>
+/*FUZZY-START*/
+const MF = {
+  proba:{faible:[0,0,.10,.30], moyenne:[.10,.35,.35,.60], elevee:[.40,.65,1,1]},
+  usure:{faible:[0,0,60,120], moyenne:[80,140,140,200], elevee:[170,210,260,260]},
+  echauf:{normal:[0,0,2.6,3.6], eleve:[2.8,3.6,5,5]},
+  prio:{faible:[0,0,2,4], moyenne:[3,5,5,7], urgente:[6,8,10,10]}
+};
+function trap(x,[a,b,c,d]){
+  if(x<a||x>d) return 0;
+  if(x>=b&&x<=c) return 1;
+  if(x<b) return b===a?1:(x-a)/(b-a);
+  return d===c?1:(d-x)/(d-c);
+}
+const RULES = [
+  {id:'R1', cond:[['proba','elevee']], out:'urgente', txt:'probabilité élevée', cause:'Probabilité de panne élevée'},
+  {id:'R2', cond:[['proba','moyenne'],['usure','elevee']], out:'urgente', txt:'probabilité moyenne ET usure élevée', cause:'Doute du modèle sur un outil en fin de vie'},
+  {id:'R3', cond:[['proba','moyenne'],['usure','moyenne']], out:'moyenne', txt:'probabilité moyenne ET usure moyenne', cause:'Doute du modèle, outil à mi-vie'},
+  {id:'R4', cond:[['proba','moyenne'],['usure','faible']], out:'moyenne', txt:'probabilité moyenne ET usure faible', cause:'Doute du modèle sur un outil neuf'},
+  {id:'R5', cond:[['proba','faible'],['usure','elevee']], out:'moyenne', txt:'probabilité faible ET usure élevée', cause:'Outil en fin de vie à remplacer'},
+  {id:'R6', cond:[['proba','faible'],['usure','moyenne']], out:'faible', txt:'probabilité faible ET usure moyenne', cause:'Fonctionnement normal'},
+  {id:'R7', cond:[['proba','faible'],['usure','faible']], out:'faible', txt:'probabilité faible ET usure faible', cause:'Machine saine, outil neuf'},
+  {id:'R8', cond:[['proba','moyenne'],['echauf','eleve']], out:'urgente', txt:'probabilité moyenne ET échauffement élevé', cause:'Doute du modèle et chaleur mal évacuée'},
+  {id:'R9', cond:[['proba','faible'],['echauf','eleve']], out:'moyenne', txt:'probabilité faible ET échauffement élevé', cause:'Refroidissement à surveiller'},
+  {id:'R10',cond:[['usure','elevee'],['echauf','eleve']], out:'urgente', txt:'usure élevée ET échauffement élevé', cause:'Outil usé qui chauffe'}
+];
+const NX = 1001, XS = Array.from({length:NX},(_,i)=>i*10/(NX-1));
+function infer(p,u,e){
+  const inp={proba:Math.min(1,Math.max(0,p)), usure:Math.min(260,Math.max(0,u)), echauf:Math.min(5,Math.max(0,e))};
+  const mu={};
+  for(const v of ['proba','usure','echauf']){mu[v]={};for(const t in MF[v]) mu[v][t]=trap(inp[v],MF[v][t]);}
+  const acts=RULES.map(r=>Math.min(...r.cond.map(([v,t])=>mu[v][t])));
+  const termAct={faible:0,moyenne:0,urgente:0};
+  RULES.forEach((r,i)=>{termAct[r.out]=Math.max(termAct[r.out],acts[i]);});
+  const agg=new Float64Array(NX);
+  for(let i=0;i<NX;i++){let y=0;for(const t in termAct){if(termAct[t]>0)y=Math.max(y,Math.min(termAct[t],trap(XS[i],MF.prio[t])));}agg[i]=y;}
+  let sm=0,sa=0;
+  for(let i=1;i<NX;i++){
+    const x1=XS[i-1],x2=XS[i],y1=agg[i-1],y2=agg[i];
+    if((y1===0&&y2===0)||x1===x2) continue;
+    let m,a;
+    if(y1===y2){m=.5*(x1+x2);a=(x2-x1)*y1;}
+    else if(y1===0){m=2/3*(x2-x1)+x1;a=.5*(x2-x1)*y2;}
+    else if(y2===0){m=1/3*(x2-x1)+x1;a=.5*(x2-x1)*y1;}
+    else{m=(2/3*(x2-x1)*(y2+.5*y1))/(y1+y2)+x1;a=.5*(x2-x1)*(y1+y2);}
+    sm+=m*a;sa+=a;
+  }
+  const score=sa>0?sm/sa:0;
+  const label=score<3.5?'faible':(score<6.5?'moyenne':'urgente');
+  let dom=0,best=-1;
+  RULES.forEach((r,i)=>{if(r.out===label&&acts[i]>best){best=acts[i];dom=i;}});
+  if(best<=0){best=-1;RULES.forEach((r,i)=>{if(acts[i]>best){best=acts[i];dom=i;}});}
+  return {score,label,mu,acts,termAct,agg,dom};
+}
+/*FUZZY-END*/
+
+/* ---------- utilitaires ---------- */
+const $=id=>document.getElementById(id);
+const fr=(x,d=1)=>Number(x).toLocaleString('fr-FR',{minimumFractionDigits:d,maximumFractionDigits:d});
+const f1=v=>v.toFixed(1);
+const LABEL={faible:'Faible',moyenne:'Moyenne',urgente:'Urgente'};
+const ACTION={faible:'Production normale',moyenne:'Planifier une inspection',urgente:'Arrêt et intervention immédiate'};
+const COL={faible:'var(--ok)',moyenne:'var(--warn)',urgente:'var(--crit)'};
+const SURCH={L:11000,M:12000,H:13000};
+const TYPE={L:'L (qualité basse)',M:'M (qualité moyenne)',H:'H (qualité haute)'};
+
+let DATA=[], ALL=[], idx=0, playing=false, speed=6, timer=null, acked=new Set(), sound=false, actx=null;
+
+/* ---------- diagnostic physique ---------- */
+function diagnose(r){
+  const z=[];
+  if(r.ecart<8.6&&r.v<1380) z.push({k:'HDF',t:`dissipation thermique (écart ${fr(r.ecart,1)} K, vitesse ${fr(r.v,0)} tr/min)`,a:'vérifier l’arrosage et remonter la vitesse de broche'});
+  if(r.pw<3500) z.push({k:'PWF',t:`puissance trop faible (${fr(r.pw,0)} W, minimum 3 500 W)`,a:'revoir les paramètres de coupe (couple et vitesse)'});
+  if(r.pw>9000) z.push({k:'PWF',t:`puissance trop forte (${fr(r.pw,0)} W, maximum 9 000 W)`,a:'réduire l’effort de coupe'});
+  if(r.s>SURCH[r.type]) z.push({k:'OSF',t:`surcharge (${fr(r.s,0)} min·Nm, seuil ${fr(SURCH[r.type],0)} pour ${r.type})`,a:'réduire l’avance et changer l’outil'});
+  if(r.u>=200) z.push({k:'TWF',t:`outil en zone d'usure critique (${r.u} min)`,a:'remplacer l’outil'});
+  else if(r.u>=170) z.push({k:'Usure',t:`outil proche de la fin de vie (${r.u} min, zone critique dans ${200-r.u} min)`,a:'préparer un outil de rechange'});
+  return z;
+}
+function diagHTML(r){
+  const z=diagnose(r);
+  if(!z.length) return `<span><b>Cause physique</b> : aucune zone de panne franchie.</span><span>Outil : ${r.u} min, encore ${200-r.u} min avant la zone d'usure critique.</span>`;
+  return z.map(d=>`<span><b>${d.k}</b> : ${d.t}. Action : ${d.a}.</span>`).join('');
+}
+
+/* ---------- mesures ---------- */
+const MEAS=[
+  {k:'ecart',n:'Écart procédé − air',u:'K',min:7,max:12.5,d:1,zones:[[7,8.6,'c']],alarm:r=>r.ecart<8.6&&r.v<1380,hint:'HDF si < 8,6 K et vitesse < 1 380'},
+  {k:'v',n:'Vitesse de broche',u:'tr/min',min:1150,max:2900,d:0,zones:[[1150,1380,'w']],alarm:r=>r.ecart<8.6&&r.v<1380,hint:'basse vitesse : chaleur mal évacuée'},
+  {k:'c',n:'Couple',u:'Nm',min:0,max:80,d:1,zones:[],alarm:()=>false,hint:'distribution autour de 40 Nm'},
+  {k:'pw',n:'Puissance mécanique',u:'W',min:0,max:12000,d:0,zones:[[0,3500,'c'],[9000,12000,'c']],alarm:r=>r.pw<3500||r.pw>9000,hint:'PWF hors de 3 500 à 9 000 W'},
+  {k:'u',n:'Usure de l’outil',u:'min',min:0,max:260,d:0,zones:[[170,200,'w'],[200,260,'c']],alarm:r=>r.u>=200,hint:'TWF possible entre 200 et 240 min'},
+  {k:'s',n:'Surcharge usure × couple',u:'min·Nm',min:0,max:16000,d:0,zones:null,alarm:r=>r.s>SURCH[r.type],hint:'OSF au-delà du seuil du produit'}
+];
+function buildMeas(){
+  $('meas').innerHTML=MEAS.map(m=>`<div class="m" id="m_${m.k}"><div class="row"><span class="lbl" style="letter-spacing:.04em">${m.n}</span><span class="v" id="v_${m.k}">—</span></div><div class="track" id="t_${m.k}"></div><div class="hint">${m.hint}</div></div>`).join('');
+}
+function drawMeas(r){
+  for(const m of MEAS){
+    const val=r[m.k], pct=x=>Math.max(0,Math.min(100,(x-m.min)/(m.max-m.min)*100));
+    const zones=m.k==='s'?[[SURCH[r.type],16000,'c']]:m.zones;
+    $('t_'+m.k).innerHTML=zones.map(([a,b,c])=>`<span class="zone ${c}" style="left:${pct(a)}%;width:${pct(b)-pct(a)}%"></span>`).join('')+`<span class="mk" style="left:${pct(val)}%"></span>`;
+    $('v_'+m.k).innerHTML=`${fr(val,m.d)}<span class="u">${m.u}</span>`;
+    $('m_'+m.k).classList.toggle('alarm',!!m.alarm(r));
+  }
+}
+
+/* ---------- jauge ---------- */
+function arc(cx,cy,R,a0,a1){const p=a=>[cx+R*Math.cos(a),cy-R*Math.sin(a)];const [x0,y0]=p(a0),[x1,y1]=p(a1);return `M${x0.toFixed(2)},${y0.toFixed(2)} A${R},${R} 0 0 1 ${x1.toFixed(2)},${y1.toFixed(2)}`;}
+function drawGauge(score){
+  const cx=120,cy=120,R=88,ang=v=>Math.PI*(1-v/10);
+  const seg=(a,b,col)=>`<path d="${arc(cx,cy,R,ang(a),ang(b))}" style="stroke:${col}" stroke-width="16" fill="none"/>`;
+  const a=ang(score), nx=cx+(R-6)*Math.cos(a), ny=cy-(R-6)*Math.sin(a);
+  const ticks=[0,3.5,6.5,10].map(v=>{const t=ang(v);return `<text x="${(cx+(R+18)*Math.cos(t)).toFixed(1)}" y="${(cy-(R+18)*Math.sin(t)+4).toFixed(1)}" text-anchor="middle" class="ax">${String(v).replace('.',',')}</text>`;}).join('');
+  $('gauge').innerHTML=seg(0,3.5,COL.faible)+seg(3.5,6.5,COL.moyenne)+seg(6.5,10,COL.urgente)+ticks+
+    `<line x1="${cx}" y1="${cy}" x2="${nx.toFixed(2)}" y2="${ny.toFixed(2)}" style="stroke:var(--fg)" stroke-width="3" stroke-linecap="round"/><circle cx="${cx}" cy="${cy}" r="6" style="fill:var(--fg)"/>`+
+    `<text x="${cx}" y="${cy-28}" text-anchor="middle" font-size="26" font-weight="600" style="fill:var(--fg)">${fr(score,1)}</text>`;
+}
+
+/* ---------- enregistrement ---------- */
+function rec(i){
+  const [udi,type,ta,tp,v,c,u,p,,panne,mode]=DATA[i];
+  const ecart=tp-ta, pw=c*v*2*Math.PI/60, s=u*c;
+  const f=infer(p,u,12-ecart);
+  return {i,udi,type,ta,tp,v,c,u,p,panne,mode,ecart,pw,s,score:f.score,label:f.label,dom:f.dom};
+}
+function modeTxt(r){return r.mode&&r.mode!=='—'?r.mode:'sans mode renseigné';}
+
+/* ---------- frise ---------- */
+function drawStrip(){
+  const n=ALL.length; let o='',run=0;
+  for(let i=1;i<=n;i++){
+    if(i===n||ALL[i].label!==ALL[run].label){o+=`<rect x="${run}" y="0" width="${i-run}" height="12" style="fill:${COL[ALL[run].label]}"/>`;run=i;}
+  }
+  ALL.forEach((r,i)=>{if(r.panne)o+=`<rect x="${i}" y="12" width="3" height="8" style="fill:var(--fg)"/>`;});
+  const s=$('stripSvg'); s.setAttribute('viewBox',`0 0 ${n} 20`); s.innerHTML=o;
+}
+function placeStrip(){
+  $('stripCur').style.left=((idx+.5)/ALL.length*100)+'%'; $('stripRest').style.left=((idx+1)/ALL.length*100)+'%';
+  $('strip').setAttribute('aria-valuenow',idx+1);
+}
+$('strip').addEventListener('click',e=>{
+  const el=$('strip'), r=el.getBoundingClientRect(), w=el.clientWidth||r.width;
+  const x=Math.max(0,Math.min(w,e.clientX-r.left-el.clientLeft)); setPlaying(false);
+  goTo(Math.round(x/w*(ALL.length-1)));
+});
+$('strip').addEventListener('keydown',e=>{
+  if(e.key==='ArrowRight'){e.preventDefault();e.stopPropagation();goTo(idx+10);}
+  if(e.key==='ArrowLeft'){e.preventDefault();e.stopPropagation();goTo(idx-10);}
+});
+
+/* ---------- rendu direct ---------- */
+function goTo(t){idx=Math.max(0,Math.min(ALL.length-1,t));render();}
+function render(){
+  const r=ALL[idx]; if(!r) return;
+  ['R','A','G'].forEach((k,j)=>$('lamp'+k).classList.toggle('on',r.label===['urgente','moyenne','faible'][j]));
+  $('lampR').classList.toggle('blink',r.label==='urgente'&&!acked.has(r.udi));
+  $('statePanel').className='panel state st-'+r.label;
+  const pill=$('statePill'); pill.className='pill '+r.label; pill.textContent=LABEL[r.label];
+  $('stateAction').textContent=ACTION[r.label];
+  $('stateCause').textContent=`Règle dominante ${RULES[r.dom].id} : ${RULES[r.dom].cause.toLowerCase()}`;
+  $('diag').innerHTML=diagHTML(r);
+  $('kvUdi').textContent='n° '+r.udi; $('kvType').textContent=TYPE[r.type]; $('kvEch').textContent=fr(12-r.ecart,1)+' K';
+  drawGauge(r.score);
+  $('probaTxt').textContent=fr(r.p,2); $('probaFill').style.width=(r.p*100)+'%';
+  drawMeas(r); placeStrip();
+  $('progTxt').textContent=`mesure ${(idx+1).toLocaleString('fr-FR')} / ${ALL.length.toLocaleString('fr-FR')}`;
+  drawTrend(); updateStats(); updateJournal();
+}
+function updateStats(){
+  let pan=0,urg=0,moy=0,miss=0,fa=0,insp=0,thrHit=0,thrFA=0,fzM=0,fzMFA=0;
+  for(let i=0;i<=idx;i++){const r=ALL[i];
+    const alarmThr=r.p>=.3, alarmM=r.label!=='faible';
+    if(r.panne){pan++; if(r.label==='urgente')urg++; else if(r.label==='moyenne')moy++; else miss++; if(alarmThr)thrHit++; if(alarmM)fzM++;}
+    else{ if(r.label==='urgente') fa++; if(alarmThr)thrFA++; if(alarmM)fzMFA++; }
+    if(r.label==='moyenne') insp++;}
+  const n=idx+1;
+  $('bilanN').textContent=`${n.toLocaleString('fr-FR')} mesure${n>1?'s':''}`;
+  $('sPannes').textContent=pan;$('sUrg').textContent=urg;$('sMoy').textContent=moy;$('sMiss').textContent=miss;$('sFA').textContent=fa;$('sInsp').textContent=insp;
+  $('cmpBody').innerHTML=[
+    ['Seuil fixe (probabilité ≥ 0,3)',thrHit,pan-thrHit,thrFA],
+    ['Flou : alerte urgente',urg,pan-urg,fa],
+    ['Flou : urgente ou moyenne',fzM,pan-fzM,fzMFA]
+  ].map(([a,b,c,d])=>`<tr><td>${a}</td><td>${b} / ${pan}</td><td>${c}</td><td>${d}</td></tr>`).join('');
+}
+function updateJournal(){
+  const items=[];
+  for(let i=idx;i>=0&&items.length<40;i--){const r=ALL[i];
+    if(r.label==='urgente'||r.panne) items.push(r);}
+  const J=$('journal');
+  if(!items.length){J.innerHTML='<li class="empty" style="border:0;display:block">Aucune alerte pour l’instant.</li>';return;}
+  J.innerHTML=items.map(r=>{
+    const z=diagnose(r), act=z.length?z.map(d=>d.a).join(', puis '):'inspection visuelle de la broche et de l’outil';
+    if(r.label!=='urgente'){
+      const lvl=r.label==='moyenne'?'classée moyenne (inspection planifiée)':'non signalée';
+      return `<li class="miss"><span class="t">n° ${r.udi}</span><span class="c">Panne ${lvl}, priorité ${fr(r.score,1)}</span><span class="out">Constat : <b>panne ${modeTxt(r)}</b>${r.label==='faible'?' ; aucune grandeur ne la signalait':''}</span></li>`;
+    }
+    const out=r.panne?`<b>panne ${modeTxt(r)}</b> confirmée`:'<b>pas de panne</b> : alerte préventive';
+    const ack=acked.has(r.udi);
+    return `<li class="${ack?'ack':''}"><span class="t">n° ${r.udi}</span><span class="c">${RULES[r.dom].id} · ${RULES[r.dom].cause} · priorité ${fr(r.score,1)}</span><button type="button" data-ack="${r.udi}" ${ack?'disabled':''}>${ack?'Acquittée':'Acquitter'}</button><span class="d">Ordre de travail : ${act}.</span><span class="out">Constat : ${out}</span></li>`;
+  }).join('');
+}
+$('journal').addEventListener('click',e=>{const b=e.target.closest('[data-ack]');if(!b)return;acked.add(+b.dataset.ack);render();});
+
+/* ---------- tendance (SVG) ---------- */
+const W_N=120; let trendGeom=null;
+function drawTrend(){
+  const sv=$('trend'), w=Math.round($('trendWrap').clientWidth); if(!w) return;
+  const h=230, L=44,R=8,T=8,B=40,ph=h-T-B, stripY=h-B+10, stripH=12;
+  const start=Math.max(0,idx-W_N+1), pts=ALL.slice(start,idx+1), n=W_N, bw=(w-L-R)/n;
+  const x=i=>L+(i+.5)*bw, y=v=>T+ph*(1-v);
+  let o='';
+  for(const v of [0,.25,.5,.75,1]) o+=`<line x1="${L}" x2="${w-R}" y1="${f1(y(v))}" y2="${f1(y(v))}" style="stroke:var(--line)" stroke-width="1"/><text x="${L-6}" y="${f1(y(v)+4)}" text-anchor="end" class="ax">${fr(v,2)}</text>`;
+  o+=`<line x1="${L}" x2="${w-R}" y1="${f1(y(.3))}" y2="${f1(y(.3))}" style="stroke:var(--fg)" stroke-opacity=".6" stroke-dasharray="5 4" stroke-width="1"/>`;
+  if(pts.length){
+    const line=pts.map((r,i)=>`${f1(x(i))},${f1(y(r.p))}`).join(' L');
+    o+=`<path d="M${line} L${f1(x(pts.length-1))},${f1(y(0))} L${f1(x(0))},${f1(y(0))} Z" style="fill:var(--accent-soft)"/>`;
+    o+=`<path d="M${line}" fill="none" style="stroke:var(--accent)" stroke-width="2" stroke-linejoin="round"/>`;
+    const lr=pts[pts.length-1];
+    o+=`<circle cx="${f1(x(pts.length-1))}" cy="${f1(y(lr.p))}" r="4" style="fill:var(--accent);stroke:var(--panel)" stroke-width="2"/>`;
+  }
+  pts.forEach((r,i)=>{o+=`<rect x="${f1(x(i)-bw/2+.5)}" y="${stripY}" width="${f1(Math.max(1,bw-1))}" height="${stripH}" style="fill:${COL[r.label]}"/>`;
+    if(r.panne){const X=x(i),Y=stripY+stripH+3;o+=`<path d="M${f1(X)},${Y} L${f1(X-4)},${Y+7} L${f1(X+4)},${Y+7} Z" style="fill:var(--fg)"/>`;}});
+  o+=`<text x="${L-6}" y="${stripY+10}" text-anchor="end" class="ax">prio</text>`;
+  o+=`<line id="cross" x1="0" x2="0" y1="${T}" y2="${stripY+stripH}" style="stroke:var(--muted)" stroke-width="1" visibility="hidden"/>`;
+  sv.setAttribute('viewBox',`0 0 ${w} ${h}`); sv.setAttribute('width',w); sv.setAttribute('height',h);
+  sv.innerHTML=o;
+  trendGeom={L,R,n,w,start,len:pts.length,bw};
+}
+$('trendWrap').addEventListener('mousemove',e=>{
+  if(!trendGeom)return;const g=trendGeom,rect=$('trend').getBoundingClientRect(),mx=e.clientX-rect.left;
+  const i=Math.floor((mx-g.L)/g.bw); const tip=$('tip'), cr=$('cross');
+  if(i<0||i>=g.len){tip.hidden=true;if(cr)cr.setAttribute('visibility','hidden');return;}
+  if(cr){const X=f1(g.L+(i+.5)*g.bw);cr.setAttribute('x1',X);cr.setAttribute('x2',X);cr.setAttribute('visibility','visible');}
+  const r=ALL[g.start+i];
+  tip.innerHTML=`<b>Mesure n° ${r.udi}</b><br>Probabilité <span class="num">${fr(r.p,2)}</span><br>Priorité <span class="num">${fr(r.score,1)}</span> (${r.label})<br>${r.panne?'Panne réelle '+modeTxt(r):'Pas de panne'}`;
+  tip.hidden=false; const tx=Math.min(mx+12,rect.width-tip.offsetWidth-4); tip.style.left=Math.max(0,tx)+'px'; tip.style.top='8px';
+});
+$('trendWrap').addEventListener('mouseleave',()=>{$('tip').hidden=true;const cr=$('cross');if(cr)cr.setAttribute('visibility','hidden');});
+
+/* ---------- alarme sonore ---------- */
+function beep(){
+  if(!sound||!actx) return;
+  try{const t=actx.currentTime;[0,.22].forEach(d=>{const o=actx.createOscillator(),g=actx.createGain();o.type='square';o.frequency.value=880;g.gain.setValueAtTime(.0001,t+d);g.gain.exponentialRampToValueAtTime(.08,t+d+.02);g.gain.exponentialRampToValueAtTime(.0001,t+d+.16);o.connect(g).connect(actx.destination);o.start(t+d);o.stop(t+d+.18);});}catch(_){}
+}
+$('btnSound').onclick=()=>{
+  sound=!sound;
+  if(sound){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();if(actx.resume)actx.resume();}catch(_){sound=false;}}
+  $('btnSound').setAttribute('aria-pressed',String(sound));$('btnSound').textContent='Alarme sonore : '+(sound?'oui':'non');
+  if(sound)beep();
+};
+
+/* ---------- commandes ---------- */
+function tick(){ if(idx<ALL.length-1){goTo(idx+1); if(ALL[idx].label==='urgente')beep();} else setPlaying(false); }
+function setPlaying(v){playing=v;$('btnPlay').textContent=v?'Pause':'Lecture';clearInterval(timer);timer=null;if(v)timer=setInterval(tick,1000/speed);}
+$('btnPlay').onclick=()=>{if(!playing&&idx>=ALL.length-1)goTo(0);setPlaying(!playing);};
+$('btnStep').onclick=()=>{setPlaying(false);tick();};
+function nextAlert(){setPlaying(false);let j=idx+1;while(j<ALL.length&&ALL[j].label!=='urgente')j++;if(j<ALL.length){goTo(j);beep();}else $('progTxt').textContent='plus d’alerte urgente après cette mesure';}
+$('btnNext').onclick=nextAlert;
+$('btnReset').onclick=()=>{setPlaying(false);acked.clear();goTo(0);};
+document.querySelectorAll('[data-speed]').forEach(b=>b.onclick=()=>{speed=+b.dataset.speed;document.querySelectorAll('[data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));if(playing)setPlaying(true);});
+$('btnToSim').onclick=()=>{const r=ALL[idx];if(!r)return;setPlaying(false);setSim(r.p,r.u,Math.round(r.ecart*10)/10);location.hash='#simulateur';};
+document.addEventListener('keydown',e=>{
+  if(!ALL.length||e.ctrlKey||e.metaKey||e.altKey||e.target.closest('input,textarea,select')) return;
+  const sim=location.hash==='#simulateur';
+  if(e.key==='s'||e.key==='S'){location.hash=sim?'#direct':'#simulateur';return;}
+  if(sim) return;
+  if(e.key===' '&&!e.target.closest('button')){e.preventDefault();$('btnPlay').click();}
+  else if(e.key==='ArrowRight'&&!e.target.closest('.strip')){e.preventDefault();$('btnStep').click();}
+  else if(e.key==='a'||e.key==='A'){nextAlert();}
+});
+
+/* ---------- simulateur ---------- */
+function setSim(p,u,e){$('inP').value=p;$('inU').value=u;$('inE').value=e;drawSim(true);}
+const TN={faible:'faible',moyenne:'moyenne',elevee:'élevée',normal:'normal',eleve:'élevé'};
+function muHTML(obj){return Object.entries(obj).map(([t,v])=>`<span class="mu">${TN[t]} <i style="--w:${(v*100).toFixed(0)}%"></i><span class="num">${fr(v,2)}</span></span>`).join('');}
+let surfE=null;
+function drawSim(full){
+  const p=+$('inP').value,u=+$('inU').value,e=+$('inE').value,f=infer(p,u,12-e);
+  $('outP').textContent=fr(p,2);$('outU').textContent=u+' min';$('outE').textContent=`${fr(e,1)} K (échauffement ${fr(12-e,1)} K)`;
+  $('muP').innerHTML=muHTML(f.mu.proba);$('muU').innerHTML=muHTML(f.mu.usure);$('muE').innerHTML=muHTML(f.mu.echauf);
+  $('simScore').textContent=fr(f.score,2)+' / 10';const pl=$('simPill');pl.className='pill '+f.label;pl.textContent=LABEL[f.label];
+  $('simCause').textContent=`règle dominante ${RULES[f.dom].id} : ${RULES[f.dom].cause.toLowerCase()}`;
+  $('ruleBody').innerHTML=RULES.map((r,i)=>`<tr class="${f.acts[i]>0?(i===f.dom?'dom':''):'off'}"><td class="num">${r.id}</td><td>${r.txt}</td><td><span class="pill ${r.out}">${LABEL[r.out]}</span></td><td><span class="deg"><i style="--w:${(f.acts[i]*100).toFixed(0)}%"></i>${fr(f.acts[i],2)}</span></td></tr>`).join('');
+  ['R','A','G'].forEach((k,j)=>$('lamp'+k).classList.toggle('on',f.label===['urgente','moyenne','faible'][j])); $('lampR').classList.remove('blink');
+  drawOut(f);
+  if(full||surfE!==e) drawSurface(e); else placeSurfPoint();
+}
+function drawOut(f){
+  const sv=$('outSvg'), w=Math.round($('outWrap').clientWidth); if(w<=0) return;
+  const h=210,L=30,R=10,T=12,B=26, X=v=>L+v/10*(w-L-R), Y=m=>T+(h-T-B)*(1-m);
+  let o='';
+  for(const m of [0,.5,1]) o+=`<line x1="${L}" x2="${w-R}" y1="${f1(Y(m))}" y2="${f1(Y(m))}" style="stroke:var(--line)"/><text x="${L-5}" y="${f1(Y(m)+4)}" text-anchor="end" class="ax">${fr(m,1)}</text>`;
+  for(const v of [0,2,4,6,8,10]) o+=`<text x="${f1(X(v))}" y="${h-8}" text-anchor="middle" class="ax">${v}</text>`;
+  let pa=`M${f1(X(0))},${f1(Y(0))}`; for(let i=0;i<NX;i+=2) pa+=` L${f1(X(XS[i]))},${f1(Y(f.agg[i]))}`; pa+=` L${f1(X(10))},${f1(Y(0))} Z`;
+  o+=`<path d="${pa}" style="fill:var(--accent-mid)"/>`;
+  for(const t in MF.prio){const [a,b,c,d]=MF.prio[t];o+=`<path d="M${f1(X(a))},${f1(Y(a===b?1:0))} L${f1(X(b))},${f1(Y(1))} L${f1(X(c))},${f1(Y(1))} L${f1(X(d))},${f1(Y(c===d?1:0))}" fill="none" style="stroke:${COL[t]}" stroke-width="2"/>`;}
+  const gx=X(f.score), right=f.score>8;
+  o+=`<line x1="${f1(gx)}" x2="${f1(gx)}" y1="${f1(Y(0))}" y2="${f1(Y(1.04))}" style="stroke:var(--fg)" stroke-width="2"/>`;
+  o+=`<text x="${f1(gx+(right?-6:6))}" y="${f1(Y(.1))}" text-anchor="${right?'end':'start'}" style="fill:var(--fg)" font-size="12" font-weight="600">G = ${fr(f.score,2)}</text>`;
+  sv.setAttribute('viewBox',`0 0 ${w} ${h}`);sv.setAttribute('width',w);sv.innerHTML=o;
+}
+const SP=31, SU=27; let surfGeom=null;
+function drawSurface(e){
+  surfE=e;
+  const sv=$('surfSvg'), w=Math.round($('surfWrap').clientWidth); if(w<=0) return;
+  const h=300,L=44,R=8,T=8,B=38, cw=(w-L-R)/SP, ch=(h-T-B)/SU;
+  let o='';
+  for(let j=0;j<SU;j++){const u=j*10; for(let i=0;i<SP;i++){const p=i/(SP-1), s=infer(p,u,12-e).score;
+    const lab=s<3.5?'faible':(s<6.5?'moyenne':'urgente');
+    const op=(lab==='faible'?.35+.45*(3.5-s)/3.5:lab==='moyenne'?.55+.3*(s-3.5)/3:.6+.4*(s-6.5)/3.5).toFixed(2);
+    o+=`<rect x="${f1(L+i*cw)}" y="${f1(T+(SU-1-j)*ch)}" width="${f1(cw+.6)}" height="${f1(ch+.6)}" style="fill:${COL[lab]}" fill-opacity="${op}"/>`;}}
+  for(const p of [0,.25,.5,.75,1]) o+=`<text x="${f1(L+p*(SP-1)*cw+cw/2)}" y="${h-22}" text-anchor="middle" class="ax">${fr(p,2)}</text>`;
+  for(const u of [0,50,100,150,200,250]) o+=`<text x="${L-6}" y="${f1(T+(SU-1-u/10)*ch+ch/2+4)}" text-anchor="end" class="ax">${u}</text>`;
+  o+=`<text x="${f1(L+(w-L-R)/2)}" y="${h-4}" text-anchor="middle" class="ax">probabilité de panne</text>`;
+  const my=f1(T+(h-T-B)/2);
+  o+=`<text x="11" y="${my}" text-anchor="middle" class="ax" transform="rotate(-90 11 ${my})">usure (min)</text>`;
+  const sx=f1(L+.3*(SP-1)*cw+cw/2);
+  o+=`<line x1="${sx}" x2="${sx}" y1="${T}" y2="${h-B}" style="stroke:var(--fg)" stroke-opacity=".55" stroke-dasharray="4 3"/><text x="${f1(+sx+4)}" y="${T+11}" class="ax">seuil 0,3</text>`;
+  o+=`<g id="surfPt"></g>`;
+  sv.setAttribute('viewBox',`0 0 ${w} ${h}`);sv.setAttribute('width',w);sv.setAttribute('height',h);sv.setAttribute('shape-rendering','crispEdges');sv.innerHTML=o;
+  surfGeom={L,T,cw,ch,w,h,B,R};
+  placeSurfPoint();
+}
+function placeSurfPoint(){
+  if(!surfGeom) return; const g=surfGeom, p=+$('inP').value, u=+$('inU').value;
+  const cx=g.L+p*(SP-1)*g.cw+g.cw/2, cy=g.T+(SU-1-u/10)*g.ch+g.ch/2;
+  const pt=$('surfPt'); if(pt) pt.innerHTML=`<circle cx="${f1(cx)}" cy="${f1(cy)}" r="8" fill="none" style="stroke:var(--panel)" stroke-width="5"/><circle cx="${f1(cx)}" cy="${f1(cy)}" r="8" fill="none" style="stroke:var(--fg)" stroke-width="2.5"/>`;
+}
+function surfPos(e){
+  const g=surfGeom, rect=$('surfSvg').getBoundingClientRect(), mx=e.clientX-rect.left, my=e.clientY-rect.top;
+  if(mx<g.L||mx>g.w-g.R||my<g.T||my>g.h-g.B) return null;
+  const p=(mx-g.L-g.cw/2)/((SP-1)*g.cw), u=(SU-1-(my-g.T-g.ch/2)/g.ch)*10;
+  return {p:Math.max(0,Math.min(1,Math.round(p*100)/100)),u:Math.max(0,Math.min(260,Math.round(u))),mx,my,rect};
+}
+$('surfWrap').addEventListener('mousemove',e=>{
+  if(!surfGeom)return; const s=surfPos(e), tip=$('surfTip'); if(!s){tip.hidden=true;return;}
+  const r=infer(s.p,s.u,12-(+$('inE').value));
+  tip.innerHTML=`Probabilité <span class="num">${fr(s.p,2)}</span> · usure <span class="num">${s.u}</span> min<br>Priorité <span class="num">${fr(r.score,1)}</span> (${r.label})`;
+  tip.hidden=false; tip.style.left=Math.max(0,Math.min(s.mx+12,s.rect.width-tip.offsetWidth-4))+'px'; tip.style.top=Math.max(0,s.my-52)+'px';
+});
+$('surfWrap').addEventListener('mouseleave',()=>{$('surfTip').hidden=true;});
+$('surfWrap').addEventListener('click',e=>{if(!surfGeom)return;const s=surfPos(e);if(!s)return;$('inP').value=s.p;$('inU').value=s.u;drawSim(false);});
+['inP','inU','inE'].forEach(id=>$(id).addEventListener('input',()=>drawSim(false)));
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{const [p,u,e]=b.dataset.p.split(',').map(Number);setSim(p,u,e);});
+
+/* ---------- vues ---------- */
+function route(){
+  if(!ALL.length) return;
+  const sim=location.hash==='#simulateur';
+  $('viewSim').hidden=!sim; $('viewLive').hidden=sim;
+  if(sim){$('tabSim').setAttribute('aria-current','page');$('tabLive').removeAttribute('aria-current');drawSim(true);}
+  else{$('tabLive').setAttribute('aria-current','page');$('tabSim').removeAttribute('aria-current');render();}
+}
+window.addEventListener('hashchange',route);
+let rz=null;
+window.addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(()=>{if(location.hash==='#simulateur')drawSim(true);else drawTrend();},120);});
+
+/* ---------- démarrage ---------- */
+buildMeas();
+fetch('data.json').then(r=>{if(!r.ok)throw new Error(r.status);return r.json();}).then(d=>{
+  DATA=d; ALL=DATA.map((_,i)=>rec(i));
+  $('loading').remove(); drawStrip(); idx=149;
+  route();
+  const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if(location.hash!=='#simulateur') setPlaying(!reduce);
+}).catch(()=>{$('loading').textContent='Impossible de charger les mesures. Rechargez la page.';});
+</script>
+
+</body>
+</html>
